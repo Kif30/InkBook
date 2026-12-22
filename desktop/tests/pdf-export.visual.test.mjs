@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile, writeFile, mkdir, readdir, stat } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, readdir, stat, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
@@ -26,6 +26,8 @@ const makeRequest = (paperAppearance, includeNotebookBackground, requestedPages)
 
 async function runVisualExport(request, directory) {
   const outputDirectory = path.resolve(directory)
+  // Remove previous output so a stale report can never mask a failed current run.
+  await rm(outputDirectory, { recursive: true, force: true })
   await mkdir(outputDirectory, { recursive: true })
   const requestPath = path.join(outputDirectory, 'shared-renderer-fixture.json')
   await writeFile(requestPath, JSON.stringify(request))
@@ -48,6 +50,18 @@ async function runVisualExport(request, directory) {
 test('InkBook captured-page PDF preserves paper, content, drawings, and mixed dimensions', { timeout: 240_000 }, async () => {
   const light = await runVisualExport(makeRequest('light', true, pages), output)
   assert.equal(light.pages.length, 4)
+  console.log('[InkBook PDF visual metrics]', JSON.stringify(light.pages.map(page => ({
+    paper: page.paper,
+    pdfPatternPixels: page.patternPixels,
+    sourcePatternPixels: page.originalPatternPixels,
+    patternDeltaRatio: page.originalPatternPixels
+      ? Math.abs(page.patternPixels - page.originalPatternPixels) / page.originalPatternPixels
+      : null,
+    visualDifferenceRatio: page.visualDifferenceRatio,
+    matchingBackgroundCorners: page.matchingBackgroundCorners,
+    textInkPixels: page.textInkPixels,
+    redDrawingPixels: page.redDrawingPixels,
+  }))))
   for (const [index, page] of light.pages.entries()) {
     const sourcePage = pages[index]
     const expectedWidth = Math.ceil(sourcePage.widthMm * 96 / 25.4)
@@ -76,8 +90,40 @@ test('InkBook captured-page PDF preserves paper, content, drawings, and mixed di
   assert.ok(dark.pages[0].textInkPixels > 100, 'Dark paper PDF lost writing')
   assert.equal(dark.pages[0].matchingBackgroundCorners, 4, 'Dark paper PDF has a white or missing page corner')
 
+  // Use empty pages for the background-only assertion. Text and drawing
+  // antialiasing can contain pale pixels close to a paper-pattern color, so
+  // those foreground layers must not be allowed to masquerade as paper lines.
+  const noBackgroundPages = [pages[0], pages[1], pages[2]].map(page => ({
+    ...page,
+    lineSpacing: 33,
+    firstLine: 104,
+    title: '',
+    content: '',
+    drawing: undefined,
+  }))
   const noBackgroundOutput = path.join(output, 'background-disabled')
-  const noBackground = await runVisualExport(makeRequest('light', false, [pages[0], pages[1], pages[2]]), noBackgroundOutput)
+  const noBackgroundRequest = {
+    includeNotebookBackground: false,
+    paperAppearance: 'light',
+    pages: noBackgroundPages.map(page => ({
+      ...page,
+      lineSpacing: 33,
+      firstLine: 104,
+      content: '',
+      drawing: undefined,
+    })),
+  }
+  const noBackground = await runVisualExport(noBackgroundRequest, noBackgroundOutput)
   assert.equal(noBackground.pages.length, 3)
-  for (const page of noBackground.pages) assert.ok(page.patternPixels < 100, `${page.paper} pattern remains despite Include notebook background being unchecked`)
+  for (const page of noBackground.pages) {
+    assert.ok(page.patternPixels < 100, `${page.paper} pattern remains despite Include notebook background being unchecked`)
+    assert.equal(page.matchingBackgroundCorners, 4, `${page.paper} page without notebook background has an unexpected corner fill`)
+  }
+
+  // Separately ensure opting out of the notebook background does not remove
+  // page content or drawings.
+  const noBackgroundContentOutput = path.join(output, 'background-disabled-with-content')
+  const noBackgroundContent = await runVisualExport(makeRequest('light', false, [pages[0]]), noBackgroundContentOutput)
+  assert.ok(noBackgroundContent.pages[0].textInkPixels > 100, 'Text disappeared when notebook background was disabled')
+  assert.ok(noBackgroundContent.pages[0].redDrawingPixels > 100, 'Drawing disappeared when notebook background was disabled')
 })

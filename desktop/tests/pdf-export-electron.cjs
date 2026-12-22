@@ -1,7 +1,8 @@
 const { app, BrowserWindow, screen } = require('electron')
 const { createCapturedPagePdf, stitchCapturedPage } = require('../dist-electron/pdf-page-pdf.js')
-const { readFile, writeFile, mkdir, rename } = require('node:fs/promises')
+const { readFile, writeFile, mkdir, rename, stat } = require('node:fs/promises')
 const path = require('node:path')
+const { pathToFileURL } = require('node:url')
 const [requestPath, outputDirectory] = process.argv.slice(2)
 app.disableHardwareAcceleration()
 
@@ -70,12 +71,17 @@ app.whenReady().then(async () => {
         tiles.push({ image, x, y, width: tileWidth, height: tileHeight })
       }
     }
+    // Do not let the final tile translation leak into the next page render.
+    await source.webContents.executeJavaScript("new Promise(resolve => { const stage = document.querySelector('.pdf-capture-page'); if (stage) { stage.style.removeProperty('transform'); void stage.getBoundingClientRect(); } requestAnimationFrame(() => requestAnimationFrame(resolve)); })")
     const image = stitchCapturedPage(tiles, width, height)
     const captureSize = image.getSize()
     if (captureSize.width !== width || captureSize.height !== height) throw new Error(`Stitched capture size mismatch on page ${index + 1}: wanted ${width}x${height}, got ${captureSize.width}x${captureSize.height}`)
     const pngPath = path.join(outputDirectory, `original-${index + 1}-${page.paper}.png`)
-    await writeFile(pngPath, image.toPNG())
-    originalPaths.push(pngPath)
+    const pngBytes = image.toPNG()
+    await writeFile(pngPath, pngBytes)
+    // Pass the original capture as a data URL. This avoids Chromium's
+    // cross-file-origin restrictions when previewing file:// documents.
+    originalPaths.push('data:image/png;base64,' + pngBytes.toString('base64'))
     captureReports.push({ page: index + 1, paper: page.paper, requested: { width, height }, captured: captureSize, rendererGeometry: geometry, tileCount: tiles.length, pngPath })
     capturedPages.push({ tiles, pixelWidth: width, pixelHeight: height, widthMm: page.widthMm, heightMm: page.heightMm })
   }
@@ -83,24 +89,72 @@ app.whenReady().then(async () => {
   const pdfPath = path.join(outputDirectory, 'inkbook-shared-renderer.pdf')
   await writeFile(pdfPath, pdfBytes)
   await writeFile(path.join(outputDirectory, 'test-diagnostics.json'), JSON.stringify({ route, rendererApi: 'renderInkbookPdfPage', dpi: 300, captureReports, diagnostics }, null, 2))
-  source.destroy()
-
-  const preview = new BrowserWindow({ width: 1200, height: 1200, show: false, webPreferences: { sandbox: false, contextIsolation: false, nodeIntegration: true, webSecurity: false } })
-  await preview.loadFile(path.join(__dirname, 'pdf-preview.html'))
-  const args = [Buffer.from(pdfBytes).toString('base64'), originalPaths, request.pages, request.paperAppearance, request.includeNotebookBackground].map(value => JSON.stringify(value)).join(',')
-  const rendered = await preview.webContents.executeJavaScript(`window.renderPdfPages(${args})`)
-  for (let index = 0; index < rendered.length; index++) {
-    const image = Buffer.from(rendered[index].dataUrl.split(',')[1], 'base64')
-    await writeFile(path.join(outputDirectory, `exported-${index + 1}-${request.pages[index].paper}.png`), image)
+  const previewRoute = path.resolve(__dirname, '../dist/pdf-preview.html')
+  const previewStat = await stat(previewRoute)
+  // Reuse the renderer window that has already loaded the production route.
+  // A second BrowserWindow was intermittently failing to navigate to file://
+  // pages on Windows runners despite the preview HTML being present.
+  const preview = source
+  const previewEvents = []
+  const previewLog = (type, details) => {
+    const line = { type, ...details }
+    previewEvents.push(line)
+    console.log('[InkBook PDF visual test] ' + JSON.stringify(line))
   }
-  const reportPath = path.resolve(outputDirectory, 'visual-report.json')
-  await mkdir(path.dirname(reportPath), { recursive: true })
-  const reportTemporaryPath = `${reportPath}.${process.pid}.tmp`
-  const report = { pdfPath, pages: rendered.map((page, index) => ({ index: index + 1, paper: request.pages[index].paper, width: page.width, height: page.height, originalWidth: page.originalWidth, originalHeight: page.originalHeight, textInkPixels: page.textInkPixels, patternPixels: page.patternPixels, originalPatternPixels: page.originalPatternPixels, redDrawingPixels: page.redDrawingPixels, cornerColors: page.cornerColors, matchingBackgroundCorners: page.matchingBackgroundCorners, visualDifferenceRatio: page.visualDifferenceRatio })) }
-  await writeFile(reportTemporaryPath, JSON.stringify(report, null, 2), 'utf8')
-  await rename(reportTemporaryPath, reportPath)
-  await readFile(reportPath, 'utf8')
-  console.log(`[InkBook PDF visual test] visual-report-written ${JSON.stringify({ reportPath, pageCount: report.pages.length })}`)
-  preview.destroy()
-  app.exit(0)
+  preview.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => previewLog('preview-did-fail-load', { errorCode, errorDescription, validatedURL, isMainFrame }))
+  preview.webContents.on('console-message', (_event, level, message, line, sourceId) => previewLog('preview-console-message', { level, message, line, sourceId }))
+  preview.webContents.on('render-process-gone', (_event, details) => previewLog('preview-render-process-gone', details))
+  try {
+    const previewUrl = pathToFileURL(previewRoute).href
+    previewLog('preview-file-verified', { previewRoute, bytes: previewStat.size, previewUrl })
+    try {
+      await preview.loadURL(previewUrl)
+    } catch (error) {
+      previewLog('preview-load-error', { previewRoute, previewUrl, message: error.message, stack: error.stack })
+      throw error
+    }
+    let previewReady = false
+    for (let attempt = 0; attempt < 120; attempt++) {
+      previewReady = await preview.webContents.executeJavaScript("typeof window.renderPdfPages === 'function'")
+      if (previewReady) break
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    if (!previewReady) throw new Error('PDF preview API did not become available after loading ' + previewRoute + '; events=' + JSON.stringify(previewEvents))
+    const args = [Buffer.from(pdfBytes).toString('base64'), originalPaths, request.pages, request.paperAppearance, request.includeNotebookBackground].map(value => JSON.stringify(value)).join(',')
+    const rendered = await preview.webContents.executeJavaScript('window.renderPdfPages(' + args + ')')
+    if (!Array.isArray(rendered) || rendered.length !== request.pages.length) throw new Error('PDF preview returned an unexpected page count')
+    for (let index = 0; index < rendered.length; index++) {
+      const image = Buffer.from(rendered[index].dataUrl.split(',')[1], 'base64')
+      await writeFile(path.join(outputDirectory, 'exported-' + (index + 1) + '-' + request.pages[index].paper + '.png'), image)
+    }
+    const reportPath = path.resolve(outputDirectory, 'visual-report.json')
+    const reportTemporaryPath = reportPath + '.' + process.pid + '.tmp'
+    const report = {
+      pdfPath,
+      previewRoute,
+      previewEvents,
+      pages: rendered.map((page, index) => ({
+        index: index + 1,
+        paper: request.pages[index].paper,
+        width: page.width,
+        height: page.height,
+        originalWidth: page.originalWidth,
+        originalHeight: page.originalHeight,
+        textInkPixels: page.textInkPixels,
+        patternPixels: page.patternPixels,
+        originalPatternPixels: page.originalPatternPixels,
+        redDrawingPixels: page.redDrawingPixels,
+        cornerColors: page.cornerColors,
+        matchingBackgroundCorners: page.matchingBackgroundCorners,
+        visualDifferenceRatio: page.visualDifferenceRatio
+      }))
+    }
+    await writeFile(reportTemporaryPath, JSON.stringify(report, null, 2), 'utf8')
+    await rename(reportTemporaryPath, reportPath)
+    await readFile(reportPath, 'utf8')
+    console.log('[InkBook PDF visual test] visual-report-written ' + JSON.stringify({ reportPath, pageCount: report.pages.length }))
+  } finally {
+    if (!preview.isDestroyed()) preview.destroy()
+  }
+  app.quit()
 }).catch(error => { console.error(error); app.exit(1) })

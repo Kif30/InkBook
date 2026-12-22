@@ -251,12 +251,22 @@ app.whenReady().then(async () => {
       grid: { light: [225, 230, 225], dark: [54, 56, 60] },
       dots: { light: [207, 216, 204], dark: [60, 63, 67] },
     }
-    const countPatternPixels = (image: Electron.NativeImage, color: [number, number, number]) => {
+    const countPatternPixels = (image: Electron.NativeImage, color: [number, number, number], fill: [number, number, number]) => {
+      const { width, height } = image.getSize()
       const bitmap = image.toBitmap()
+      // The upper page contains the title and first content block. Sample
+      // below that area so their antialiased edges cannot masquerade as lines.
+      const firstSampleRow = Math.floor(height * 0.35)
       let count = 0
-      for (let offset = 0; offset < bitmap.length; offset += 4) {
-        const blue = bitmap[offset], green = bitmap[offset + 1], red = bitmap[offset + 2]
-        if (Math.abs(red - color[0]) <= 28 && Math.abs(green - color[1]) <= 28 && Math.abs(blue - color[2]) <= 28) count++
+      for (let y = firstSampleRow; y < height; y++) {
+        const rowOffset = y * width * 4
+        for (let x = 0; x < width; x++) {
+          const offset = rowOffset + x * 4
+          const blue = bitmap[offset], green = bitmap[offset + 1], red = bitmap[offset + 2]
+          const matchesPattern = Math.abs(red - color[0]) <= 28 && Math.abs(green - color[1]) <= 28 && Math.abs(blue - color[2]) <= 28
+          const differsFromPaper = Math.abs(red - fill[0]) >= 5 && Math.abs(green - fill[1]) >= 5 && Math.abs(blue - fill[2]) >= 5
+          if (matchesPattern && differsFromPaper) count++
+        }
       }
       return count
     }
@@ -302,14 +312,18 @@ app.whenReady().then(async () => {
             tiles.push({ image, x, y, width: tileWidth, height: tileHeight })
           }
         }
+        // Every page is reused in the same renderer window. Remove the final
+        // tile translation and flush layout before inspecting or rendering the
+        // next page, otherwise page N+1 may inherit page N's negative offset.
+        await printWindow.webContents.executeJavaScript("new Promise(resolve => { const stage = document.querySelector('.pdf-capture-page'); if (stage) { stage.style.removeProperty('transform'); void stage.getBoundingClientRect(); } requestAnimationFrame(() => requestAnimationFrame(resolve)); })")
         const image = stitchCapturedPage(tiles, outputWidth, outputHeight)
         const imageSize = image.getSize()
         const pngPath = path.join(debugDirectory, `captured-page-${index + 1}-${page.paper}.png`)
         await fs.writeFile(pngPath, image.toPNG())
         const colors = request.includeNotebookBackground ? patternColors[page.paper] : undefined
         const patternColor = colors ? (request.paperAppearance === 'dark' ? colors.dark : colors.light) : undefined
-        const visiblePatternPixels = patternColor ? countPatternPixels(image, patternColor) : 0
         const expectedFill: [number, number, number] = request.includeNotebookBackground && request.paperAppearance === 'dark' ? [37, 38, 41] : [255, 254, 250]
+        const visiblePatternPixels = patternColor ? countPatternPixels(image, patternColor, expectedFill) : 0
         const cornerPixels = readCornerPixels(image)
         const matchingBackgroundCorners = cornerPixels.filter(pixel => pixel.every((channel, channelIndex) => Math.abs(channel - expectedFill[channelIndex]) <= 22)).length
         const expectedPattern = Boolean(patternColor)
@@ -318,7 +332,8 @@ app.whenReady().then(async () => {
         const report = { page: index + 1, paper: page.paper, dimensionsMm: { width: page.widthMm, height: page.heightMm }, capturedPixels: imageSize, rendererGeometry: geometry, tileCount: tiles.length, targetDpi: captureScale * 96, capturedAspect, expectedAspect, expectedFill, cornerPixels, matchingBackgroundCorners, visiblePatternPixels, hasDrawing: Boolean(page.drawing), hasContent: page.content.length > 0, pngPath }
         await record('captured-page-png', report)
         if (imageSize.width !== outputWidth || imageSize.height !== outputHeight || Math.abs(capturedAspect - expectedAspect) > 0.002) throw new Error(`Captured page ${index + 1} dimensions do not match the logical page: expected ${outputWidth}×${outputHeight}, captured ${imageSize.width}×${imageSize.height}; see ${pngPath}`)
-        if (expectedPattern && visiblePatternPixels < 200) throw new Error(`Paper pattern was not visible in captured PNG for page ${index + 1}; PDF generation stopped. Inspect ${pngPath}`)
+        const minimumVisiblePatternPixels = Math.max(200, Math.floor(imageSize.width * imageSize.height * 0.0008))
+        if (expectedPattern && visiblePatternPixels < minimumVisiblePatternPixels) throw new Error(`Paper pattern was not visible enough in captured PNG for page ${index + 1}: ${visiblePatternPixels} pixels found, ${minimumVisiblePatternPixels} required. Inspect ${pngPath}`)
         capturedPages.push({ tiles, pixelWidth: outputWidth, pixelHeight: outputHeight, widthMm: page.widthMm, heightMm: page.heightMm })
         pageReports.push(report)
       }
