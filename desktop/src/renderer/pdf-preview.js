@@ -1,9 +1,13 @@
 import * as pdfjs from 'pdfjs-dist/build/pdf.mjs'
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+
+// PDF.js needs an explicit worker source in a file:// Electron renderer.
+pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
 window.renderPdfPages = async (base64, originalPngUrls, pageInfo, appearance, includeBackground) => {
   const binary = atob(base64)
   const bytes = Uint8Array.from(binary, character => character.charCodeAt(0))
-  const pdfDocument = await pdfjs.getDocument({ data: bytes, disableWorker: true, isEvalSupported: false }).promise
+  const pdfDocument = await pdfjs.getDocument({ data: bytes, isEvalSupported: false }).promise
   if (pdfDocument.numPages !== pageInfo.length) throw new Error(`Expected ${pageInfo.length} PDF pages, got ${pdfDocument.numPages}`)
   const pages = []
   const decode = url => new Promise((resolve, reject) => {
