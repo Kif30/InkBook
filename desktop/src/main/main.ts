@@ -302,6 +302,10 @@ app.whenReady().then(async () => {
             tiles.push({ image, x, y, width: tileWidth, height: tileHeight })
           }
         }
+        // Every page is reused in the same renderer window. Remove the final
+        // tile translation and flush layout before inspecting or rendering the
+        // next page, otherwise page N+1 may inherit page N's negative offset.
+        await printWindow.webContents.executeJavaScript("new Promise(resolve => { const stage = document.querySelector('.pdf-capture-page'); if (stage) { stage.style.removeProperty('transform'); void stage.getBoundingClientRect(); } requestAnimationFrame(() => requestAnimationFrame(resolve)); })")
         const image = stitchCapturedPage(tiles, outputWidth, outputHeight)
         const imageSize = image.getSize()
         const pngPath = path.join(debugDirectory, `captured-page-${index + 1}-${page.paper}.png`)
