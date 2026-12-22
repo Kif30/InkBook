@@ -41,8 +41,18 @@ window.renderPdfPages = async (base64, originalPngUrls, pageInfo, appearance, in
     const lightColors = { ruled: [223, 230, 232], grid: [225, 230, 225], dots: [207, 216, 204] }
     const darkColors = { ruled: [61, 63, 68], grid: [52, 54, 59], dots: [61, 65, 69] }
     const pattern = (appearance === 'dark' ? darkColors[paper] : lightColors[paper]) ?? null
+    const expectedFill = includeBackground && appearance === 'dark' ? [37, 38, 41] : [255, 254, 250]
     let patternPixels = 0, originalPatternPixels = 0, redDrawingPixels = 0, textInkPixels = 0, differentPixels = 0
-    const matches = (data, offset, color) => Math.abs(data[offset] - color[0]) < 28 && Math.abs(data[offset + 1] - color[1]) < 28 && Math.abs(data[offset + 2] - color[2]) < 28
+    // PDF rasterization can shift near-white paper pixels by 1–4 channel
+    // values. The old color-only matcher misclassified those pixels as grid
+    // lines because the grid color is close to the paper fill. Require each
+    // channel to differ from the actual paper fill by at least 5 as well as
+    // matching the expected pattern color.
+    const matches = (data, offset, color) =>
+      Math.abs(data[offset] - color[0]) < 28 &&
+      Math.abs(data[offset + 1] - color[1]) < 28 &&
+      Math.abs(data[offset + 2] - color[2]) < 28 &&
+      expectedFill.every((fill, channel) => Math.abs(data[offset + channel] - fill) >= 5)
     if (pattern) for (let offset = 0; offset < exported.length; offset += 4) if (matches(exported, offset, pattern)) patternPixels++
     if (pattern) for (let offset = 0; offset < original.length; offset += 4) if (matches(original, offset, pattern)) originalPatternPixels++
     for (let offset = 0; offset < exported.length; offset += 4) {
@@ -54,7 +64,6 @@ window.renderPdfPages = async (base64, originalPngUrls, pageInfo, appearance, in
       const pixel = exported.subarray(offset, offset + 3)
       if (appearance === 'dark' ? pixel.every(channel => channel > 175) : pixel.every(channel => channel < 175)) textInkPixels++
     }
-    const expectedFill = includeBackground && appearance === 'dark' ? [37, 38, 41] : [255, 254, 250]
     const cornerCoords = [[1, 1], [canvas.width - 2, 1], [1, canvas.height - 2], [canvas.width - 2, canvas.height - 2]]
     const cornerColors = cornerCoords.map(([x, y]) => {
       const offset = (y * canvas.width + x) * 4
