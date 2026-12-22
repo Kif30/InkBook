@@ -2,7 +2,6 @@ const { app, BrowserWindow, screen } = require('electron')
 const { createCapturedPagePdf, stitchCapturedPage } = require('../dist-electron/pdf-page-pdf.js')
 const { readFile, writeFile, mkdir, rename } = require('node:fs/promises')
 const path = require('node:path')
-const { pathToFileURL } = require('node:url')
 const [requestPath, outputDirectory] = process.argv.slice(2)
 app.disableHardwareAcceleration()
 
@@ -77,8 +76,11 @@ app.whenReady().then(async () => {
     const captureSize = image.getSize()
     if (captureSize.width !== width || captureSize.height !== height) throw new Error(`Stitched capture size mismatch on page ${index + 1}: wanted ${width}x${height}, got ${captureSize.width}x${captureSize.height}`)
     const pngPath = path.join(outputDirectory, `original-${index + 1}-${page.paper}.png`)
-    await writeFile(pngPath, image.toPNG())
-    originalPaths.push(pathToFileURL(pngPath).href)
+    const pngBytes = image.toPNG()
+    await writeFile(pngPath, pngBytes)
+    // Pass the original capture as a data URL. This avoids Chromium's
+    // cross-file-origin restrictions when previewing file:// documents.
+    originalPaths.push('data:image/png;base64,' + pngBytes.toString('base64'))
     captureReports.push({ page: index + 1, paper: page.paper, requested: { width, height }, captured: captureSize, rendererGeometry: geometry, tileCount: tiles.length, pngPath })
     capturedPages.push({ tiles, pixelWidth: width, pixelHeight: height, widthMm: page.widthMm, heightMm: page.heightMm })
   }
