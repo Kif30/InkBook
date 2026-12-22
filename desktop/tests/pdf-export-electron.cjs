@@ -1,7 +1,8 @@
 const { app, BrowserWindow, screen } = require('electron')
 const { createCapturedPagePdf, stitchCapturedPage } = require('../dist-electron/pdf-page-pdf.js')
-const { readFile, writeFile, mkdir, rename } = require('node:fs/promises')
+const { readFile, writeFile, mkdir, rename, stat } = require('node:fs/promises')
 const path = require('node:path')
+const { pathToFileURL } = require('node:url')
 const [requestPath, outputDirectory] = process.argv.slice(2)
 app.disableHardwareAcceleration()
 
@@ -88,10 +89,12 @@ app.whenReady().then(async () => {
   const pdfPath = path.join(outputDirectory, 'inkbook-shared-renderer.pdf')
   await writeFile(pdfPath, pdfBytes)
   await writeFile(path.join(outputDirectory, 'test-diagnostics.json'), JSON.stringify({ route, rendererApi: 'renderInkbookPdfPage', dpi: 300, captureReports, diagnostics }, null, 2))
-  source.destroy()
-
   const previewRoute = path.resolve(__dirname, '../dist/pdf-preview.html')
-  const preview = new BrowserWindow({ width: 1200, height: 1200, show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
+  const previewStat = await stat(previewRoute)
+  // Reuse the renderer window that has already loaded the production route.
+  // A second BrowserWindow was intermittently failing to navigate to file://
+  // pages on Windows runners despite the preview HTML being present.
+  const preview = source
   const previewEvents = []
   const previewLog = (type, details) => {
     const line = { type, ...details }
@@ -102,7 +105,14 @@ app.whenReady().then(async () => {
   preview.webContents.on('console-message', (_event, level, message, line, sourceId) => previewLog('preview-console-message', { level, message, line, sourceId }))
   preview.webContents.on('render-process-gone', (_event, details) => previewLog('preview-render-process-gone', details))
   try {
-    await preview.loadFile(previewRoute)
+    const previewUrl = pathToFileURL(previewRoute).href
+    previewLog('preview-file-verified', { previewRoute, bytes: previewStat.size, previewUrl })
+    try {
+      await preview.loadURL(previewUrl)
+    } catch (error) {
+      previewLog('preview-load-error', { previewRoute, previewUrl, message: error.message, stack: error.stack })
+      throw error
+    }
     let previewReady = false
     for (let attempt = 0; attempt < 120; attempt++) {
       previewReady = await preview.webContents.executeJavaScript("typeof window.renderPdfPages === 'function'")
