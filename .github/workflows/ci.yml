@@ -19,6 +19,13 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Upload PDF visual diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pdf-visual-diagnostics
+          path: desktop/tests/artifacts/pdf-export-visual/
+          if-no-files-found: ignore
       - run: npm run build
       - run: npm run build:website
       - run: npm run package:win
