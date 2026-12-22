@@ -97,6 +97,7 @@ test('InkBook captured-page PDF preserves paper, content, drawings, and mixed di
     ...page,
     lineSpacing: 33,
     firstLine: 104,
+    title: '',
     content: '',
     drawing: undefined,
   }))
