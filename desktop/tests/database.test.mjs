@@ -77,6 +77,15 @@ test('notebook paper appearance survives export and reopen', () => {
   reopened.close(); db.close()
 })
 
+test('custom page size and orientation survive export and reopen', () => {
+  const db = createDatabase()
+  db.run('INSERT INTO notebooks(id,title,updated_at) VALUES(?,?,?)', ['book-size', 'Plans', '2026-12-22'])
+  db.run('INSERT INTO pages(id,notebook_id,position,title,size,orientation,width_mm,height_mm,updated_at) VALUES(?,?,?,?,?,?,?,?,?)', ['page-size', 'book-size', 0, 'Large sheet', 'Custom', 'landscape', 320, 180, '2026-12-22'])
+  const reopened = new SQL.Database(db.export())
+  assert.deepEqual(reopened.exec('SELECT size,orientation,width_mm,height_mm FROM pages WHERE id=?', ['page-size'])[0].values[0], ['Custom', 'landscape', 320, 180])
+  reopened.close(); db.close()
+})
+
 test('soft-deleted page content and restore position survive export and reopen', () => {
   const db = createDatabase()
   db.run('INSERT INTO notebooks(id,title,updated_at) VALUES(?,?,?)', ['book-trash', 'Recovery', '2026-12-07'])

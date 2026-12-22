@@ -1,10 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, screen } from 'electron'
 import { connectGoogle, disconnectGoogle, googleStatus, syncGoogleLibrary } from './google-drive'
 import { mkdirSync, promises as fs } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import initSqlJs, { Database } from 'sql.js'
-import { PDFDocument } from 'pdf-lib'
+import { createCapturedPagePdf, stitchCapturedPage, type CapturedPdfTile } from './pdf-page-pdf'
 
 type PdfExportRequest = { pages: Array<{ id: string; title: string; content: string; paper: string; widthMm: number; heightMm: number; drawing?: string; lineSpacing: number; firstLine: number }>; includeNotebookBackground: boolean; paperAppearance: 'light' | 'dark' }
 
@@ -216,7 +216,7 @@ app.whenReady().then(async () => {
       const printWindow = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
       try { await printWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(requestValue.html)}`); await printWindow.webContents.executeJavaScript('document.fonts.ready.then(() => true)'); const pdf = await printWindow.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true }); await fs.writeFile(filePath, pdf); return true } finally { printWindow.destroy() }
     }
-    if (typeof name !== 'string' || !isRecord(requestValue) || !Array.isArray(requestValue.pages) || requestValue.pages.length > 200 || typeof requestValue.includeNotebookBackground !== 'boolean' || !['light', 'dark'].includes(String(requestValue.paperAppearance))) throw new Error('Invalid PDF export request')
+    if (typeof name !== 'string' || !isRecord(requestValue) || !Array.isArray(requestValue.pages) || requestValue.pages.length < 1 || requestValue.pages.length > 200 || typeof requestValue.includeNotebookBackground !== 'boolean' || !['light', 'dark'].includes(String(requestValue.paperAppearance))) throw new Error('Invalid PDF export request')
     const request = requestValue as unknown as PdfExportRequest
     if (!request.pages.every(page => isRecord(page) && typeof page.id === 'string' && typeof page.title === 'string' && typeof page.paper === 'string' && typeof page.content === 'string' && !/<script\b|<iframe\b|javascript:/i.test(page.content) && Number.isFinite(page.widthMm) && Number.isFinite(page.heightMm) && page.widthMm >= 50 && page.widthMm <= 1000 && page.heightMm >= 50 && page.heightMm <= 1000 && Number.isFinite(page.lineSpacing) && Number.isFinite(page.firstLine) && (page.drawing === undefined || typeof page.drawing === 'string'))) throw new Error('Invalid PDF page data')
     if (JSON.stringify(request).length > 25_000_000) throw new Error('PDF export is too large')
@@ -243,7 +243,14 @@ app.whenReady().then(async () => {
       debugDirectory,
     })
     const captureScale = 300 / 96
-    const patternColors: Record<string, [number, number, number]> = { ruled: [223, 230, 232], wide: [223, 230, 232], college: [223, 230, 232], narrow: [223, 230, 232], grid: [225, 230, 225], dots: [207, 216, 204] }
+    const patternColors: Record<string, { light: [number, number, number]; dark: [number, number, number] }> = {
+      ruled: { light: [223, 230, 232], dark: [60, 62, 66] },
+      wide: { light: [223, 230, 232], dark: [60, 62, 66] },
+      college: { light: [223, 230, 232], dark: [60, 62, 66] },
+      narrow: { light: [223, 230, 232], dark: [60, 62, 66] },
+      grid: { light: [225, 230, 225], dark: [54, 56, 60] },
+      dots: { light: [207, 216, 204], dark: [60, 63, 67] },
+    }
     const countPatternPixels = (image: Electron.NativeImage, color: [number, number, number]) => {
       const bitmap = image.toBitmap()
       let count = 0
@@ -253,45 +260,63 @@ app.whenReady().then(async () => {
       }
       return count
     }
+    const readCornerPixels = (image: Electron.NativeImage) => {
+      const { width, height } = image.getSize()
+      const bitmap = image.toBitmap()
+      const points = [[1, 1], [Math.max(0, width - 2), 1], [1, Math.max(0, height - 2)], [Math.max(0, width - 2), Math.max(0, height - 2)]]
+      return points.map(([x, y]) => {
+        const offset = (y * width + x) * 4
+        return [bitmap[offset + 2], bitmap[offset + 1], bitmap[offset]]
+      })
+    }
     let printWindow: BrowserWindow | null = null
     try {
-      printWindow = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
+      const maxCaptureWidth = Math.max(...request.pages.map(page => Math.ceil(page.widthMm * 96 / 25.4 * captureScale)))
+      const maxCaptureHeight = Math.max(...request.pages.map(page => Math.ceil(page.heightMm * 96 / 25.4 * captureScale)))
+      const workArea = screen.getPrimaryDisplay().workAreaSize
+      printWindow = new BrowserWindow({ show: false, width: Math.min(maxCaptureWidth, workArea.width), height: Math.min(maxCaptureHeight, workArea.height), useContentSize: true, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
       await printWindow.loadFile(path.resolve(__dirname, '../dist/pdf-export.html'))
       const pageReports: Array<Record<string, unknown>> = []
-      const capturedImages: Electron.NativeImage[] = []
+      const capturedPages: Array<{ tiles: CapturedPdfTile[]; pixelWidth: number; pixelHeight: number; widthMm: number; heightMm: number }> = []
       for (let index = 0; index < request.pages.length; index++) {
         const page = request.pages[index]
         const renderReady = await printWindow.webContents.executeJavaScript(`window.renderInkbookPdfPage(${JSON.stringify(page)}, ${request.includeNotebookBackground}, ${request.paperAppearance === 'dark'}, ${captureScale})`)
         const outputWidth = Math.ceil(Number(renderReady.width))
         const outputHeight = Math.ceil(Number(renderReady.height))
-        printWindow.setContentSize(outputWidth, outputHeight)
-        await printWindow.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
-        const image = await printWindow.webContents.capturePage({ x: 0, y: 0, width: outputWidth, height: outputHeight })
+        const geometry = await printWindow.webContents.executeJavaScript(`(() => { const root = document.querySelector('#pdf-root'); const stage = document.querySelector('.pdf-capture-page'); const sheet = stage?.querySelector('.paper-sheet'); const svg = sheet?.querySelector('.paper-background-svg'); const rect = element => { const value = element?.getBoundingClientRect(); return value ? { x: value.x, y: value.y, width: value.width, height: value.height } : null }; return { viewport: { width: root?.clientWidth ?? 0, height: root?.clientHeight ?? 0 }, stage: rect(stage), sheet: rect(sheet), background: rect(svg) }; })()`)
+        if (!geometry?.stage || !geometry?.sheet || geometry.viewport.width < 1 || geometry.viewport.height < 1 || Math.abs(geometry.stage.width - outputWidth) > 1 || Math.abs(geometry.stage.height - outputHeight) > 1 || Math.abs(geometry.sheet.width - outputWidth) > 1 || Math.abs(geometry.sheet.height - outputHeight) > 1 || (geometry.background && (Math.abs(geometry.background.width - geometry.sheet.width) > 1 || Math.abs(geometry.background.height - geometry.sheet.height) > 1))) throw new Error(`Page ${index + 1} renderer geometry does not match the logical page: ${JSON.stringify(geometry)}`)
+        const tiles: CapturedPdfTile[] = []
+        for (let y = 0; y < outputHeight; y += geometry.viewport.height) {
+          const tileHeight = Math.min(geometry.viewport.height, outputHeight - y)
+          for (let x = 0; x < outputWidth; x += geometry.viewport.width) {
+            const tileWidth = Math.min(geometry.viewport.width, outputWidth - x)
+            const position = await printWindow.webContents.executeJavaScript(`new Promise(resolve => { const stage = document.querySelector('.pdf-capture-page'); stage.style.transform = 'translate(${-x}px, ${-y}px)'; requestAnimationFrame(() => requestAnimationFrame(() => { const rect = stage.getBoundingClientRect(); resolve({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }); })); })`)
+            if (Math.abs(position.x + x) > 1 || Math.abs(position.y + y) > 1 || Math.abs(position.width - outputWidth) > 1 || Math.abs(position.height - outputHeight) > 1) throw new Error(`Capture tile ${index + 1} at ${x},${y} does not align with its page: ${JSON.stringify(position)}`)
+            const image = await printWindow.webContents.capturePage({ x: 0, y: 0, width: tileWidth, height: tileHeight })
+            tiles.push({ image, x, y, width: tileWidth, height: tileHeight })
+          }
+        }
+        const image = stitchCapturedPage(tiles, outputWidth, outputHeight)
         const imageSize = image.getSize()
         const pngPath = path.join(debugDirectory, `captured-page-${index + 1}-${page.paper}.png`)
         await fs.writeFile(pngPath, image.toPNG())
-        const patternColor = request.includeNotebookBackground ? patternColors[page.paper] : undefined
+        const colors = request.includeNotebookBackground ? patternColors[page.paper] : undefined
+        const patternColor = colors ? (request.paperAppearance === 'dark' ? colors.dark : colors.light) : undefined
         const visiblePatternPixels = patternColor ? countPatternPixels(image, patternColor) : 0
+        const expectedFill: [number, number, number] = request.includeNotebookBackground && request.paperAppearance === 'dark' ? [37, 38, 41] : [255, 254, 250]
+        const cornerPixels = readCornerPixels(image)
+        const matchingBackgroundCorners = cornerPixels.filter(pixel => pixel.every((channel, channelIndex) => Math.abs(channel - expectedFill[channelIndex]) <= 22)).length
         const expectedPattern = Boolean(patternColor)
         const expectedAspect = page.widthMm / page.heightMm
         const capturedAspect = imageSize.width / imageSize.height
-        const report = { page: index + 1, paper: page.paper, dimensionsMm: { width: page.widthMm, height: page.heightMm }, capturedPixels: imageSize, targetDpi: captureScale * 96, capturedAspect, expectedAspect, visiblePatternPixels, hasDrawing: Boolean(page.drawing), hasContent: page.content.length > 0, pngPath }
+        const report = { page: index + 1, paper: page.paper, dimensionsMm: { width: page.widthMm, height: page.heightMm }, capturedPixels: imageSize, rendererGeometry: geometry, tileCount: tiles.length, targetDpi: captureScale * 96, capturedAspect, expectedAspect, expectedFill, cornerPixels, matchingBackgroundCorners, visiblePatternPixels, hasDrawing: Boolean(page.drawing), hasContent: page.content.length > 0, pngPath }
         await record('captured-page-png', report)
-        if (imageSize.width < 1 || imageSize.height < 1 || Math.abs(capturedAspect - expectedAspect) > 0.002) throw new Error(`Captured page ${index + 1} has invalid dimensions or aspect ratio; see ${pngPath}`)
+        if (imageSize.width !== outputWidth || imageSize.height !== outputHeight || Math.abs(capturedAspect - expectedAspect) > 0.002) throw new Error(`Captured page ${index + 1} dimensions do not match the logical page: expected ${outputWidth}×${outputHeight}, captured ${imageSize.width}×${imageSize.height}; see ${pngPath}`)
         if (expectedPattern && visiblePatternPixels < 200) throw new Error(`Paper pattern was not visible in captured PNG for page ${index + 1}; PDF generation stopped. Inspect ${pngPath}`)
-        capturedImages.push(image)
+        capturedPages.push({ tiles, pixelWidth: outputWidth, pixelHeight: outputHeight, widthMm: page.widthMm, heightMm: page.heightMm })
         pageReports.push(report)
       }
-      const pdf = await PDFDocument.create()
-      for (let index = 0; index < request.pages.length; index++) {
-        const page = request.pages[index]
-        const pageWidthPoints = page.widthMm * 72 / 25.4
-        const pageHeightPoints = page.heightMm * 72 / 25.4
-        const pdfPage = pdf.addPage([pageWidthPoints, pageHeightPoints])
-        const jpg = await pdf.embedJpg(capturedImages[index].toJPEG(98))
-        pdfPage.drawImage(jpg, { x: 0, y: 0, width: pageWidthPoints, height: pageHeightPoints })
-      }
-      const pdfBytes = await pdf.save({ useObjectStreams: true })
+      const pdfBytes = await createCapturedPagePdf(capturedPages)
       await fs.writeFile(filePath, pdfBytes)
       await record('saved-capture-pdf', { filePath, bytes: pdfBytes.byteLength, pageReports, debugDirectory, dpiTarget: captureScale * 96 })
       return true

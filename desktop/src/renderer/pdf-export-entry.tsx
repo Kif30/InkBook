@@ -28,7 +28,8 @@ function CapturePage({ page, includeBackground, dark, scale, onReady }: { page: 
     return () => { cancelled = true; style.remove() }
   }, [fontFaces, onReady])
 
-  return <main className="pdf-capture-page" style={{ width: width * scale, height: height * scale }}>
+  const paperFill = includeBackground && dark ? '#252629' : '#fffefa'
+  return <main className="pdf-capture-page" style={{ width: Math.ceil(width * scale), height: Math.ceil(height * scale), backgroundColor: paperFill }}>
     <NotebookPageSurface paper={page.paper} dark={includeBackground && dark} includeBackground={includeBackground} width={width} height={height} lineSpacing={page.lineSpacing} firstLine={page.firstLine} style={{ transform: `scale(${scale})`, transformOrigin: 'top left' }}>
       <div className="page-title-input pdf-page-title">{page.title}</div>
       <div className="ProseMirror pdf-page-content" dangerouslySetInnerHTML={{ __html: page.content }}/>

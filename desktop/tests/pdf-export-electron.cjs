@@ -1,4 +1,5 @@
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, screen } = require('electron')
+const { createCapturedPagePdf, stitchCapturedPage } = require('../dist-electron/pdf-page-pdf.js')
 const { readFile, writeFile, mkdir } = require('node:fs/promises')
 const path = require('node:path')
 const [requestPath, outputDirectory] = process.argv.slice(2)
@@ -7,45 +8,86 @@ app.disableHardwareAcceleration()
 app.whenReady().then(async () => {
   const request = JSON.parse(await readFile(requestPath, 'utf8'))
   await mkdir(outputDirectory, { recursive: true })
-  const source = new BrowserWindow({ width: 1500, height: 1800, show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
+  const dpiScale = 300 / 96
+  const maxWidth = Math.max(...request.pages.map(page => Math.ceil(page.widthMm * 96 / 25.4 * dpiScale)))
+  const maxHeight = Math.max(...request.pages.map(page => Math.ceil(page.heightMm * 96 / 25.4 * dpiScale)))
+  const workArea = screen.getPrimaryDisplay().workAreaSize
+  const source = new BrowserWindow({ width: Math.min(maxWidth, workArea.width), height: Math.min(maxHeight, workArea.height), useContentSize: true, show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
+  const diagnostics = []
+  const log = (type, details) => {
+    const line = { type, ...details }
+    diagnostics.push(line)
+    console.log(`[InkBook PDF visual test] ${JSON.stringify(line)}`)
+  }
+  source.webContents.on('console-message', (_event, level, message, line, sourceId) => log('console-message', { level, message, line, sourceId }))
+  source.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => log('did-fail-load', { errorCode, errorDescription, validatedURL, isMainFrame }))
+  source.webContents.on('render-process-gone', (_event, details) => log('render-process-gone', details))
   const route = path.resolve(__dirname, '../dist/pdf-export.html')
-  await source.loadFile(route)
+  source.webContents.on('did-finish-load', () => log('did-finish-load', { url: source.webContents.getURL() }))
+  try {
+    await source.loadFile(route)
+  } catch (error) {
+    log('load-file-error', { route, message: error.message, stack: error.stack })
+    throw error
+  }
   let ready = false
   for (let attempt = 0; attempt < 120; attempt++) {
-    ready = await source.webContents.executeJavaScript("typeof window.renderInkbookPdfDocument === 'function'")
+    try {
+      ready = await source.webContents.executeJavaScript("typeof window.renderInkbookPdfPage === 'function'")
+    } catch (error) {
+      log('api-check-error', { message: error.message })
+    }
     if (ready) break
     await new Promise(resolve => setTimeout(resolve, 50))
   }
-  if (!ready) throw new Error(`Shared PDF route did not load: ${route}`)
-  await source.webContents.executeJavaScript(`window.renderInkbookPdfDocument(${JSON.stringify(request)})`)
-  const structure = await source.webContents.executeJavaScript(`(() => [...document.querySelectorAll('.pdf-page')].map(page => { const rect = page.getBoundingClientRect(); const svg = page.querySelector('.paper-background-svg'); return { top: rect.top + window.scrollY, width: rect.width, height: rect.height, svg: svg?.outerHTML ?? null }; }))()`)
-  const originals = []
-  for (let index = 0; index < structure.length; index++) {
-    const page = structure[index]
-    await source.webContents.executeJavaScript(`window.scrollTo(0, ${page.top})`)
-    await new Promise(resolve => setTimeout(resolve, 40))
-    const width = Math.ceil(page.width)
-    const height = Math.ceil(page.height)
-    const png = (await source.webContents.capturePage({ x: 0, y: 0, width, height })).toPNG()
-    originals.push(png.toString('base64'))
-    await writeFile(path.join(outputDirectory, `original-${index + 1}-${request.pages[index].paper}.png`), png)
+  log('renderer-api-ready', { route, ready, api: ready ? 'renderInkbookPdfPage' : null })
+  if (!ready) throw new Error(`Shared PDF route loaded but renderInkbookPdfPage did not become available: ${route}`)
+
+  const capturedPages = []
+  const originalPaths = []
+  const captureReports = []
+  for (let index = 0; index < request.pages.length; index++) {
+    const page = request.pages[index]
+    const rendered = await source.webContents.executeJavaScript(`window.renderInkbookPdfPage(${JSON.stringify(page)}, ${request.includeNotebookBackground}, ${request.paperAppearance === 'dark'}, ${dpiScale})`)
+    const width = Math.ceil(rendered.width)
+    const height = Math.ceil(rendered.height)
+    const geometry = await source.webContents.executeJavaScript(`(() => { const root = document.querySelector('#pdf-root'); const stage = document.querySelector('.pdf-capture-page'); const sheet = stage?.querySelector('.paper-sheet'); const svg = sheet?.querySelector('.paper-background-svg'); const rect = element => { const value = element?.getBoundingClientRect(); return value ? { x: value.x, y: value.y, width: value.width, height: value.height } : null }; return { viewport: { width: root?.clientWidth ?? 0, height: root?.clientHeight ?? 0 }, stage: rect(stage), sheet: rect(sheet), background: rect(svg) }; })()`)
+    if (!geometry.stage || !geometry.sheet || geometry.viewport.width < 1 || geometry.viewport.height < 1 || Math.abs(geometry.stage.width - width) > 1 || Math.abs(geometry.stage.height - height) > 1 || Math.abs(geometry.sheet.width - width) > 1 || Math.abs(geometry.sheet.height - height) > 1 || (geometry.background && (Math.abs(geometry.background.width - geometry.sheet.width) > 1 || Math.abs(geometry.background.height - geometry.sheet.height) > 1))) throw new Error(`Renderer page ${index + 1} geometry differs from the logical page: ${JSON.stringify(geometry)}`)
+    const tiles = []
+    for (let y = 0; y < height; y += geometry.viewport.height) {
+      const tileHeight = Math.min(geometry.viewport.height, height - y)
+      for (let x = 0; x < width; x += geometry.viewport.width) {
+        const tileWidth = Math.min(geometry.viewport.width, width - x)
+        const position = await source.webContents.executeJavaScript(`new Promise(resolve => { const stage = document.querySelector('.pdf-capture-page'); stage.style.transform = 'translate(${-x}px, ${-y}px)'; requestAnimationFrame(() => requestAnimationFrame(() => { const rect = stage.getBoundingClientRect(); resolve({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }); })); })`)
+        if (Math.abs(position.x + x) > 1 || Math.abs(position.y + y) > 1 || Math.abs(position.width - width) > 1 || Math.abs(position.height - height) > 1) throw new Error(`Capture tile ${index + 1} at ${x},${y} is misaligned: ${JSON.stringify(position)}`)
+        const image = await source.webContents.capturePage({ x: 0, y: 0, width: tileWidth, height: tileHeight })
+        tiles.push({ image, x, y, width: tileWidth, height: tileHeight })
+      }
+    }
+    const image = stitchCapturedPage(tiles, width, height)
+    const captureSize = image.getSize()
+    if (captureSize.width !== width || captureSize.height !== height) throw new Error(`Stitched capture size mismatch on page ${index + 1}: wanted ${width}x${height}, got ${captureSize.width}x${captureSize.height}`)
+    const pngPath = path.join(outputDirectory, `original-${index + 1}-${page.paper}.png`)
+    await writeFile(pngPath, image.toPNG())
+    originalPaths.push(pngPath)
+    captureReports.push({ page: index + 1, paper: page.paper, requested: { width, height }, captured: captureSize, rendererGeometry: geometry, tileCount: tiles.length, pngPath })
+    capturedPages.push({ tiles, pixelWidth: width, pixelHeight: height, widthMm: page.widthMm, heightMm: page.heightMm })
   }
-  const printOptions = { printBackground: true, preferCSSPageSize: true, scale: 1, margins: { top: 0, bottom: 0, left: 0, right: 0 } }
-  const pdf = await source.webContents.printToPDF(printOptions)
+  const pdfBytes = await createCapturedPagePdf(capturedPages)
   const pdfPath = path.join(outputDirectory, 'inkbook-shared-renderer.pdf')
-  await writeFile(pdfPath, pdf)
-  await writeFile(path.join(outputDirectory, 'test-diagnostics.json'), JSON.stringify({ route, printOptions, structure }, null, 2))
+  await writeFile(pdfPath, pdfBytes)
+  await writeFile(path.join(outputDirectory, 'test-diagnostics.json'), JSON.stringify({ route, rendererApi: 'renderInkbookPdfPage', dpi: 300, captureReports, diagnostics }, null, 2))
   source.destroy()
 
   const preview = new BrowserWindow({ width: 1200, height: 1200, show: false, webPreferences: { sandbox: false, contextIsolation: false, nodeIntegration: true, webSecurity: false } })
   await preview.loadFile(path.join(__dirname, 'pdf-preview.html'))
-  const args = [pdf.toString('base64'), originals, request.pages].map(value => JSON.stringify(value)).join(',')
+  const args = [Buffer.from(pdfBytes).toString('base64'), originalPaths, request.pages, request.paperAppearance, request.includeNotebookBackground].map(value => JSON.stringify(value)).join(',')
   const rendered = await preview.webContents.executeJavaScript(`window.renderPdfPages(${args})`)
   for (let index = 0; index < rendered.length; index++) {
     const image = Buffer.from(rendered[index].dataUrl.split(',')[1], 'base64')
     await writeFile(path.join(outputDirectory, `exported-${index + 1}-${request.pages[index].paper}.png`), image)
   }
-  await writeFile(path.join(outputDirectory, 'visual-report.json'), JSON.stringify({ pdfPath, pages: rendered.map((page, index) => ({ index: index + 1, paper: request.pages[index].paper, width: page.width, height: page.height, originalWidth: page.originalWidth, originalHeight: page.originalHeight, pageText: page.text, patternPixels: page.patternPixels, originalPatternPixels: page.originalPatternPixels, redDrawingPixels: page.redDrawingPixels })) }, null, 2))
+  await writeFile(path.join(outputDirectory, 'visual-report.json'), JSON.stringify({ pdfPath, pages: rendered.map((page, index) => ({ index: index + 1, paper: request.pages[index].paper, width: page.width, height: page.height, originalWidth: page.originalWidth, originalHeight: page.originalHeight, textInkPixels: page.textInkPixels, patternPixels: page.patternPixels, originalPatternPixels: page.originalPatternPixels, redDrawingPixels: page.redDrawingPixels, cornerColors: page.cornerColors, matchingBackgroundCorners: page.matchingBackgroundCorners, visualDifferenceRatio: page.visualDifferenceRatio })) }, null, 2))
   preview.destroy()
   app.quit()
 }).catch(error => { console.error(error); app.exit(1) })

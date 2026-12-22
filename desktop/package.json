@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build && node scripts/copy-assets.mjs",
-    "test": "node --test tests/*.test.mjs",
+    "test": "npm run build && node --test tests/database.test.mjs tests/fonts.test.mjs tests/pdf-export.visual.test.mjs tests/product-upgrade.test.mjs",
     "test:e2e:selection": "node tests/test-electron-mouse-selection.mjs",
     "preview": "vite preview",
     "desktop": "npm run build && electron .",
