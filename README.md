@@ -1,33 +1,110 @@
 # InkBook
 
-InkBook is an offline-first Windows notebook desktop app plus a standalone product website. The desktop app uses Electron, React, TypeScript, TipTap, Zustand, and SQLite. Local autosave is always enabled; optional Google Drive sync is configured separately.
+**A digital notebook with the feel of handwritten notes.**
 
-## Repository layout
+InkBook is a desktop note-taking application designed to provide a notebook-like writing experience on your computer. It combines a familiar paper-inspired interface with digital organisation and customisation.
 
-- `desktop/` — Electron main/preload, React renderer, app assets, tests, Python SDK, and installer config.
-- `website/` — static public site source, assets, website build and preview scripts.
-- `docs/` — installation, OAuth, development, release and product documentation.
-- `scripts/` — workspace-level release helpers.
-- `release/` — generated Windows installer output; see `release/README.md`.
-- `recovery/` — local recovery backups from prior work. These may contain notebook data and are ignored by Git; do not delete them as build cleanup.
+## Features
 
-## Development setup
+- **Digital Notebooks** – Create and manage notebooks and their pages.
+- **Paper Styles** – Choose from different notebook paper appearances.
+- **Text Customisation** – Customise fonts and text formatting.
+- **Page Management** – Organise and navigate notebook pages.
+- **Local Storage** – Keep your notebooks and notes stored locally.
+- **PDF Export** – Export notebook pages as PDF documents.
 
-Install Node.js 20 or newer, then run `npm ci` at the repository root. The workspaces share the root `node_modules` and lockfile.
+## Screenshots
 
-### Run the desktop app
+<!-- Add application screenshots here -->
 
-In one terminal, run `npm run dev --workspace inkbook`. For the packaged desktop build, run `npm run desktop`. `npm run build` type-checks renderer and Electron code and creates `desktop/dist` and `desktop/dist-electron`.
+| Home Screen | Notebook Editor |
+|---|---|
+| Add screenshot here | Add screenshot here |
 
-### Run the website
+## Tech Stack
 
-Run `npm run build --workspace inkbook-website`, then `npm run preview:website` from the root. Website source is in `website/src` and `website/public`; generated static files go to the ignored `website/dist` directory.
+- Electron
+- React
+- TypeScript
+- Vite
+- CSS
 
-### Tests and packaging
+## Installation
 
-- `npm test` runs the desktop and website suites.
-- `npm run test:all` runs tests and both builds.
-- `npm run package:win` creates an NSIS installer under `release/`.
-- `npm run publish:website-download` verifies `INKBOOK_DOWNLOAD_URL` over HTTPS, checks the executable header, writes the website download manifest, and rebuilds the static site.
+### Windows
 
-For full setup, OAuth, deployment, and release instructions, see the guides in `docs/`.
+1. Visit the [Releases](https://github.com/Kif30/InkBook/releases) page.
+2. Download the latest Windows installer.
+3. Run the installer.
+4. Launch InkBook.
+
+## Development Setup
+
+### Prerequisites
+
+- Node.js
+- npm
+- Git
+
+### Clone the repository
+
+```bash
+git clone https://github.com/Kif30/InkBook.git
+cd InkBook
+```
+
+### Install dependencies
+
+```bash
+cd desktop
+npm install
+```
+
+### Run the application
+
+```bash
+npm run desktop
+```
+
+### Build for Windows
+
+```bash
+npm run package:win
+```
+
+The packaged Windows installer will be generated in the project's `release` directory.
+
+## Project Structure
+
+```text
+InkBook/
+├── desktop/
+│   ├── src/
+│   │   ├── main/
+│   │   ├── preload/
+│   │   ├── renderer/
+│   │   └── shared/
+│   ├── tests/
+│   └── package.json
+├── release/
+├── .gitignore
+└── README.md
+```
+
+## Platform Support
+
+- Windows 10/11 (64-bit)
+
+## Project Status
+
+InkBook is under active development. Features and improvements are being added as development progresses.
+
+## Licence
+
+All rights reserved. This project is currently proprietary. You may view the source code, but copying, redistributing, modifying, or commercially using it requires permission from the copyright owner.
+
+---
+
+**Developed by Syed Akif**
+
+[GitHub Repository](https://github.com/Kif30/InkBook)
