@@ -90,8 +90,28 @@ test('InkBook captured-page PDF preserves paper, content, drawings, and mixed di
   assert.ok(dark.pages[0].textInkPixels > 100, 'Dark paper PDF lost writing')
   assert.equal(dark.pages[0].matchingBackgroundCorners, 4, 'Dark paper PDF has a white or missing page corner')
 
+  // Use empty pages for the background-only assertion. Text and drawing
+  // antialiasing can contain pale pixels close to a paper-pattern color, so
+  // those foreground layers must not be allowed to masquerade as paper lines.
+  const noBackgroundPages = [pages[0], pages[1], pages[2]].map(page => ({
+    ...page,
+    lineSpacing: 33,
+    firstLine: 104,
+    content: '',
+    drawing: undefined,
+  }))
   const noBackgroundOutput = path.join(output, 'background-disabled')
-  const noBackground = await runVisualExport(makeRequest('light', false, [pages[0], pages[1], pages[2]]), noBackgroundOutput)
+  const noBackground = await runVisualExport(makeRequest('light', false, noBackgroundPages), noBackgroundOutput)
   assert.equal(noBackground.pages.length, 3)
-  for (const page of noBackground.pages) assert.ok(page.patternPixels < 100, `${page.paper} pattern remains despite Include notebook background being unchecked`)
+  for (const page of noBackground.pages) {
+    assert.ok(page.patternPixels < 100, `${page.paper} pattern remains despite Include notebook background being unchecked`)
+    assert.equal(page.matchingBackgroundCorners, 4, `${page.paper} page without notebook background has an unexpected corner fill`)
+  }
+
+  // Separately ensure opting out of the notebook background does not remove
+  // page content or drawings.
+  const noBackgroundContentOutput = path.join(output, 'background-disabled-with-content')
+  const noBackgroundContent = await runVisualExport(makeRequest('light', false, [pages[0]]), noBackgroundContentOutput)
+  assert.ok(noBackgroundContent.pages[0].textInkPixels > 100, 'Text disappeared when notebook background was disabled')
+  assert.ok(noBackgroundContent.pages[0].redDrawingPixels > 100, 'Drawing disappeared when notebook background was disabled')
 })
