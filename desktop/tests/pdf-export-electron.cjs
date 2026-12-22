@@ -51,8 +51,14 @@ app.whenReady().then(async () => {
     const rendered = await source.webContents.executeJavaScript(`window.renderInkbookPdfPage(${JSON.stringify(page)}, ${request.includeNotebookBackground}, ${request.paperAppearance === 'dark'}, ${dpiScale})`)
     const width = Math.ceil(rendered.width)
     const height = Math.ceil(rendered.height)
+    const logicalWidth = Number(rendered.width)
+    const logicalHeight = Number(rendered.height)
     const geometry = await source.webContents.executeJavaScript(`(() => { const root = document.querySelector('#pdf-root'); const stage = document.querySelector('.pdf-capture-page'); const sheet = stage?.querySelector('.paper-sheet'); const svg = sheet?.querySelector('.paper-background-svg'); const rect = element => { const value = element?.getBoundingClientRect(); return value ? { x: value.x, y: value.y, width: value.width, height: value.height } : null }; return { viewport: { width: root?.clientWidth ?? 0, height: root?.clientHeight ?? 0 }, stage: rect(stage), sheet: rect(sheet), background: rect(svg) }; })()`)
-    if (!geometry.stage || !geometry.sheet || geometry.viewport.width < 1 || geometry.viewport.height < 1 || Math.abs(geometry.stage.width - width) > 1 || Math.abs(geometry.stage.height - height) > 1 || Math.abs(geometry.sheet.width - width) > 1 || Math.abs(geometry.sheet.height - height) > 1 || (geometry.background && (Math.abs(geometry.background.width - geometry.sheet.width) > 1 || Math.abs(geometry.background.height - geometry.sheet.height) > 1))) throw new Error(`Renderer page ${index + 1} geometry differs from the logical page: ${JSON.stringify(geometry)}`)
+    const originMatches = geometry.stage?.x === 0 && geometry.stage?.y === 0 && geometry.sheet?.x === 0 && geometry.sheet?.y === 0
+    const stageMatchesCapture = geometry.stage && Math.abs(geometry.stage.width - width) <= 0.01 && Math.abs(geometry.stage.height - height) <= 0.01
+    const sheetMatchesLogicalPage = geometry.sheet && Math.abs(geometry.sheet.width - logicalWidth) <= 0.1 && Math.abs(geometry.sheet.height - logicalHeight) <= 0.1
+    const backgroundMatchesSheet = !geometry.background || (Math.abs(geometry.background.x - geometry.sheet.x) <= 0.1 && Math.abs(geometry.background.y - geometry.sheet.y) <= 0.1 && Math.abs(geometry.background.width - geometry.sheet.width) <= 0.1 && Math.abs(geometry.background.height - geometry.sheet.height) <= 0.1)
+    if (!geometry.stage || !geometry.sheet || geometry.viewport.width < 1 || geometry.viewport.height < 1 || !originMatches || !stageMatchesCapture || !sheetMatchesLogicalPage || !backgroundMatchesSheet) throw new Error(`Renderer page ${index + 1} geometry differs from the logical page at origin: ${JSON.stringify({ logicalWidth, logicalHeight, width, height, ...geometry })}`)
     const tiles = []
     for (let y = 0; y < height; y += geometry.viewport.height) {
       const tileHeight = Math.min(geometry.viewport.height, height - y)

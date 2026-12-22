@@ -42,6 +42,9 @@ const root: Root = createRoot(document.getElementById('pdf-root')!)
 
 window.renderInkbookPdfPage = (page, includeBackground, dark, scale) => new Promise((resolve, reject) => {
   try {
+    // The main process moves the stage while capturing tiles. Reset that inline
+    // offset before React lays out the next page so each page starts at origin.
+    document.querySelector<HTMLElement>('.pdf-capture-page')?.style.removeProperty('transform')
     root.render(<CapturePage page={page} includeBackground={includeBackground} dark={dark} scale={scale} onReady={() => resolve({ width: page.widthMm * 96 / 25.4 * scale, height: page.heightMm * 96 / 25.4 * scale })}/> )
   } catch (error) { reject(error) }
 })
