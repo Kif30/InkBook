@@ -11,6 +11,7 @@ export default defineConfig({
       input: {
         main: fileURLToPath(new URL('./index.html', import.meta.url)),
         pdfExport: fileURLToPath(new URL('./pdf-export.html', import.meta.url)),
+        pdfPreview: fileURLToPath(new URL('./pdf-preview.html', import.meta.url)),
       },
       output: {
         manualChunks(id) {
