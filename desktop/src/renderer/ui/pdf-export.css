@@ -1,0 +1,6 @@
+html,body,#pdf-root{margin:0!important;padding:0!important;width:auto!important;min-width:0!important;height:auto!important;overflow:hidden!important;background:#fff!important}
+.pdf-capture-page{position:relative;margin:0;padding:0;overflow:hidden;background:transparent}
+.pdf-capture-page>.paper-sheet{position:absolute;top:0;left:0;margin:0;padding:0;overflow:hidden;box-shadow:none}
+.pdf-capture-page .page-title-input{z-index:4;top:20px;left:86px;width:calc(100% - 162px);height:35px;overflow:hidden;white-space:nowrap}
+.pdf-capture-page .ProseMirror{z-index:3}
+.pdf-capture-page .drawing-canvas{z-index:1;object-fit:fill}

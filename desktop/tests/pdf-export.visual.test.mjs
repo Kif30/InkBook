@@ -1,0 +1,53 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const require = createRequire(import.meta.url)
+const root = fileURLToPath(new URL('../../', import.meta.url))
+const output = path.join(path.dirname(fileURLToPath(import.meta.url)), 'artifacts', 'pdf-export-visual')
+const pages = [
+  { id: 'visual-ruled', title: 'Ruled paper', paper: 'ruled', widthMm: 210, heightMm: 297 },
+  { id: 'visual-grid', title: 'Grid paper', paper: 'grid', widthMm: 216, heightMm: 279 },
+  { id: 'visual-dots', title: 'Dotted paper', paper: 'dots', widthMm: 148, heightMm: 210 },
+  { id: 'visual-plain', title: 'Plain paper', paper: 'blank', widthMm: 297, heightMm: 210 },
+]
+
+test('InkBook shared page renderer exports visible paper, writing, drawing and mixed page sizes', { timeout: 120_000 }, async () => {
+  await mkdir(output, { recursive: true })
+  const drawing = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1400"><path d="M100 300 Q500 220 900 300" fill="none" stroke="#e53935" stroke-width="16" stroke-linecap="round"/></svg>').toString('base64')}`
+  const request = {
+    includeNotebookBackground: true,
+    paperAppearance: 'light',
+    pages: pages.map(page => ({ ...page, lineSpacing: 33, firstLine: 104, drawing,
+      content: `<div data-page-text-block="1" class="page-text-block" style="position:absolute;left:94px;top:125px;width:520px;color:#414740;font-family:Caveat;font-size:24px;line-height:33px"><div class="page-text-block-content"><p>Handwritten sample: meet me at noon.</p><p style="font:16px Arial">Typed sample: bring the notebook.</p></div></div>`
+    })),
+  }
+  const requestPath = path.join(output, 'shared-renderer-fixture.json')
+  await writeFile(requestPath, JSON.stringify(request))
+  const electron = require('electron')
+  const helper = path.join(path.dirname(fileURLToPath(import.meta.url)), 'pdf-export-electron.cjs')
+  const run = spawnSync(electron, [helper, requestPath, output], { cwd: root, encoding: 'utf8', timeout: 110_000, windowsHide: true })
+  assert.equal(run.status, 0, `Electron shared-renderer export failed (status=${run.status}, signal=${run.signal}):\n${run.stdout}\n${run.stderr}`)
+  const report = JSON.parse(await readFile(path.join(output, 'visual-report.json'), 'utf8'))
+  assert.equal(report.pages.length, 4)
+  for (const [index, page] of report.pages.entries()) {
+    const expectedWidth = Math.ceil(pages[index].widthMm * 96 / 25.4)
+    const expectedHeight = Math.ceil(pages[index].heightMm * 96 / 25.4)
+    assert.ok(Math.abs(page.width - expectedWidth) <= 1 && Math.abs(page.height - expectedHeight) <= 1, `${page.paper} PDF dimensions differ from its page size`)
+    assert.ok(page.pageText.includes('Typed sample'), `${page.paper} PDF lost typed text`)
+    assert.ok(page.redDrawingPixels > 100, `${page.paper} PDF lost the drawing layer`)
+    if (page.paper !== 'blank') {
+      assert.ok(page.patternPixels > 100, `${page.paper} paper pattern did not render into PDF`)
+      assert.ok(page.originalPatternPixels > 100, `${page.paper} paper pattern did not render in original renderer screenshot`)
+      const relativeDelta = Math.abs(page.patternPixels - page.originalPatternPixels) / page.originalPatternPixels
+      assert.ok(relativeDelta < 0.25, `${page.paper} PDF pattern differs from shared page renderer by ${(relativeDelta * 100).toFixed(1)}%`)
+    }
+    assert.ok(await readFile(path.join(output, `exported-${index + 1}-${page.paper}.png`)))
+    assert.ok(await readFile(path.join(output, `original-${index + 1}-${page.paper}.png`)))
+  }
+  assert.ok(await readFile(path.join(output, 'inkbook-shared-renderer.pdf')))
+})

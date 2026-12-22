@@ -1,0 +1,5 @@
+.pdf-background-choice{display:flex;align-items:flex-start;gap:11px;margin:21px 0;padding:14px;border:1px solid #e5e5dc;border-radius:7px;background:#f7f7f1;color:#566354;cursor:pointer}
+.pdf-background-choice input{width:16px;height:16px;margin:1px 0 0;accent-color:#617a69}
+.pdf-background-choice span{display:grid;gap:5px}
+.pdf-background-choice strong{font-size:11px;font-weight:600}
+.pdf-background-choice small{color:#8e948a;font-size:9px;line-height:1.5}

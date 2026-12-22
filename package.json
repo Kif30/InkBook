@@ -1,0 +1,24 @@
+{
+  "name": "inkbook-workspace",
+  "version": "0.2.0",
+  "private": true,
+  "description": "InkBook desktop notebook and public website monorepo.",
+  "workspaces": [
+    "desktop",
+    "website"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace inkbook",
+    "build": "npm run build --workspace inkbook",
+    "test": "npm run test --workspace inkbook && npm run test --workspace inkbook-website",
+    "test:all": "npm test && npm run build && npm run build --workspace inkbook-website",
+    "desktop": "npm run desktop --workspace inkbook",
+    "package:win": "npm run package:win --workspace inkbook",
+    "build:website": "npm run build --workspace inkbook-website",
+    "preview:website": "npm run preview --workspace inkbook-website",
+    "publish:website-download": "npm run publish:website-download --workspace inkbook-website && npm run build --workspace inkbook-website"
+  },
+  "allowScripts": {
+    "electron@33.4.11": true
+  }
+}
