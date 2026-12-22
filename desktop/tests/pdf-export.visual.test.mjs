@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile, writeFile, mkdir, readdir, stat } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, readdir, stat, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
@@ -26,6 +26,8 @@ const makeRequest = (paperAppearance, includeNotebookBackground, requestedPages)
 
 async function runVisualExport(request, directory) {
   const outputDirectory = path.resolve(directory)
+  // Remove previous output so a stale report can never mask a failed current run.
+  await rm(outputDirectory, { recursive: true, force: true })
   await mkdir(outputDirectory, { recursive: true })
   const requestPath = path.join(outputDirectory, 'shared-renderer-fixture.json')
   await writeFile(requestPath, JSON.stringify(request))
