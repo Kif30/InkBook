@@ -1,6 +1,6 @@
 const { app, BrowserWindow, screen } = require('electron')
 const { createCapturedPagePdf, stitchCapturedPage } = require('../dist-electron/pdf-page-pdf.js')
-const { readFile, writeFile, mkdir } = require('node:fs/promises')
+const { readFile, writeFile, mkdir, rename } = require('node:fs/promises')
 const path = require('node:path')
 const [requestPath, outputDirectory] = process.argv.slice(2)
 app.disableHardwareAcceleration()
@@ -93,7 +93,14 @@ app.whenReady().then(async () => {
     const image = Buffer.from(rendered[index].dataUrl.split(',')[1], 'base64')
     await writeFile(path.join(outputDirectory, `exported-${index + 1}-${request.pages[index].paper}.png`), image)
   }
-  await writeFile(path.join(outputDirectory, 'visual-report.json'), JSON.stringify({ pdfPath, pages: rendered.map((page, index) => ({ index: index + 1, paper: request.pages[index].paper, width: page.width, height: page.height, originalWidth: page.originalWidth, originalHeight: page.originalHeight, textInkPixels: page.textInkPixels, patternPixels: page.patternPixels, originalPatternPixels: page.originalPatternPixels, redDrawingPixels: page.redDrawingPixels, cornerColors: page.cornerColors, matchingBackgroundCorners: page.matchingBackgroundCorners, visualDifferenceRatio: page.visualDifferenceRatio })) }, null, 2))
+  const reportPath = path.resolve(outputDirectory, 'visual-report.json')
+  await mkdir(path.dirname(reportPath), { recursive: true })
+  const reportTemporaryPath = `${reportPath}.${process.pid}.tmp`
+  const report = { pdfPath, pages: rendered.map((page, index) => ({ index: index + 1, paper: request.pages[index].paper, width: page.width, height: page.height, originalWidth: page.originalWidth, originalHeight: page.originalHeight, textInkPixels: page.textInkPixels, patternPixels: page.patternPixels, originalPatternPixels: page.originalPatternPixels, redDrawingPixels: page.redDrawingPixels, cornerColors: page.cornerColors, matchingBackgroundCorners: page.matchingBackgroundCorners, visualDifferenceRatio: page.visualDifferenceRatio })) }
+  await writeFile(reportTemporaryPath, JSON.stringify(report, null, 2), 'utf8')
+  await rename(reportTemporaryPath, reportPath)
+  await readFile(reportPath, 'utf8')
+  console.log(`[InkBook PDF visual test] visual-report-written ${JSON.stringify({ reportPath, pageCount: report.pages.length })}`)
   preview.destroy()
-  app.quit()
+  app.exit(0)
 }).catch(error => { console.error(error); app.exit(1) })

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, readdir, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
@@ -25,14 +25,24 @@ const makeRequest = (paperAppearance, includeNotebookBackground, requestedPages)
 })
 
 async function runVisualExport(request, directory) {
-  await mkdir(directory, { recursive: true })
-  const requestPath = path.join(directory, 'shared-renderer-fixture.json')
+  const outputDirectory = path.resolve(directory)
+  await mkdir(outputDirectory, { recursive: true })
+  const requestPath = path.join(outputDirectory, 'shared-renderer-fixture.json')
   await writeFile(requestPath, JSON.stringify(request))
   const electron = require('electron')
   const helper = path.join(path.dirname(fileURLToPath(import.meta.url)), 'pdf-export-electron.cjs')
-  const run = spawnSync(electron, [helper, requestPath, directory], { cwd: root, encoding: 'utf8', timeout: 110_000, windowsHide: true })
-  assert.equal(run.status, 0, `Electron shared-renderer export failed (status=${run.status}, signal=${run.signal}):\n${run.stdout}\n${run.stderr}`)
-  return JSON.parse(await readFile(path.join(directory, 'visual-report.json'), 'utf8'))
+  const run = spawnSync(electron, [helper, requestPath, outputDirectory], { cwd: root, encoding: 'utf8', timeout: 110_000, maxBuffer: 10 * 1024 * 1024, windowsHide: true })
+  const processDetails = `status=${run.status}, signal=${run.signal}, error=${run.error?.message ?? 'none'}\nstdout:\n${run.stdout ?? ''}\nstderr:\n${run.stderr ?? ''}`
+  assert.equal(run.status, 0, `Electron shared-renderer export failed (${processDetails})`)
+  const reportPath = path.join(outputDirectory, 'visual-report.json')
+  try {
+    const reportStat = await stat(reportPath)
+    assert.ok(reportStat.isFile() && reportStat.size > 0, `Electron helper left an empty or non-file report at ${reportPath}`)
+    return JSON.parse(await readFile(reportPath, 'utf8'))
+  } catch (error) {
+    const artifacts = await readdir(outputDirectory).catch(() => [])
+    throw new Error(`Electron helper exited successfully but did not produce ${reportPath}. Artifacts: ${artifacts.join(', ') || '(none)'}. ${processDetails}`, { cause: error })
+  }
 }
 
 test('InkBook captured-page PDF preserves paper, content, drawings, and mixed dimensions', { timeout: 240_000 }, async () => {
