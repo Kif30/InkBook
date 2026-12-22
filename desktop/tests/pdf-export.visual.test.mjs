@@ -101,7 +101,18 @@ test('InkBook captured-page PDF preserves paper, content, drawings, and mixed di
     drawing: undefined,
   }))
   const noBackgroundOutput = path.join(output, 'background-disabled')
-  const noBackground = await runVisualExport(makeRequest('light', false, noBackgroundPages), noBackgroundOutput)
+  const noBackgroundRequest = {
+    includeNotebookBackground: false,
+    paperAppearance: 'light',
+    pages: noBackgroundPages.map(page => ({
+      ...page,
+      lineSpacing: 33,
+      firstLine: 104,
+      content: '',
+      drawing: undefined,
+    })),
+  }
+  const noBackground = await runVisualExport(noBackgroundRequest, noBackgroundOutput)
   assert.equal(noBackground.pages.length, 3)
   for (const page of noBackground.pages) {
     assert.ok(page.patternPixels < 100, `${page.paper} pattern remains despite Include notebook background being unchecked`)
