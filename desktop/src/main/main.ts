@@ -251,12 +251,14 @@ app.whenReady().then(async () => {
       grid: { light: [225, 230, 225], dark: [54, 56, 60] },
       dots: { light: [207, 216, 204], dark: [60, 63, 67] },
     }
-    const countPatternPixels = (image: Electron.NativeImage, color: [number, number, number]) => {
+    const countPatternPixels = (image: Electron.NativeImage, color: [number, number, number], fill: [number, number, number]) => {
       const bitmap = image.toBitmap()
       let count = 0
       for (let offset = 0; offset < bitmap.length; offset += 4) {
         const blue = bitmap[offset], green = bitmap[offset + 1], red = bitmap[offset + 2]
-        if (Math.abs(red - color[0]) <= 28 && Math.abs(green - color[1]) <= 28 && Math.abs(blue - color[2]) <= 28) count++
+        const matchesPattern = Math.abs(red - color[0]) <= 28 && Math.abs(green - color[1]) <= 28 && Math.abs(blue - color[2]) <= 28
+        const differsFromPaper = Math.abs(red - fill[0]) >= 5 && Math.abs(green - fill[1]) >= 5 && Math.abs(blue - fill[2]) >= 5
+        if (matchesPattern && differsFromPaper) count++
       }
       return count
     }
@@ -312,8 +314,8 @@ app.whenReady().then(async () => {
         await fs.writeFile(pngPath, image.toPNG())
         const colors = request.includeNotebookBackground ? patternColors[page.paper] : undefined
         const patternColor = colors ? (request.paperAppearance === 'dark' ? colors.dark : colors.light) : undefined
-        const visiblePatternPixels = patternColor ? countPatternPixels(image, patternColor) : 0
         const expectedFill: [number, number, number] = request.includeNotebookBackground && request.paperAppearance === 'dark' ? [37, 38, 41] : [255, 254, 250]
+        const visiblePatternPixels = patternColor ? countPatternPixels(image, patternColor, expectedFill) : 0
         const cornerPixels = readCornerPixels(image)
         const matchingBackgroundCorners = cornerPixels.filter(pixel => pixel.every((channel, channelIndex) => Math.abs(channel - expectedFill[channelIndex]) <= 22)).length
         const expectedPattern = Boolean(patternColor)
